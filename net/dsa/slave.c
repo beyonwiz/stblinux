@@ -14,6 +14,7 @@
 #include <linux/phy.h>
 #include <linux/of_net.h>
 #include <linux/of_mdio.h>
+#include <linux/if_bridge.h>
 #include "dsa_priv.h"
 
 /* slave mii_bus handling ***************************************************/
@@ -59,11 +60,18 @@ static int dsa_slave_init(struct net_device *dev)
 	return 0;
 }
 
+static inline bool dsa_port_is_bridged(struct dsa_slave_priv *p)
+{
+	return !!p->bridge_dev;
+}
+
 static int dsa_slave_open(struct net_device *dev)
 {
 	struct dsa_slave_priv *p = netdev_priv(dev);
 	struct net_device *master = p->parent->dst->master_netdev;
 	struct dsa_switch *ds = p->parent;
+	u8 stp_state = dsa_port_is_bridged(p) ?
+		BR_STATE_BLOCKING : BR_STATE_FORWARDING;
 	int err;
 
 	if (!(master->flags & IFF_UP))
@@ -91,6 +99,9 @@ static int dsa_slave_open(struct net_device *dev)
 		if (err)
 			goto clear_promisc;
 	}
+
+	if (ds->drv->br_set_stp_state)
+		ds->drv->br_set_stp_state(ds, p->port, stp_state);
 
 	if (p->phy)
 		phy_start(p->phy);
@@ -131,6 +142,9 @@ static int dsa_slave_close(struct net_device *dev)
 
 	if (ds->drv->port_disable)
 		ds->drv->port_disable(ds, p->port);
+
+	if (ds->drv->br_set_stp_state)
+		ds->drv->br_set_stp_state(ds, p->port, BR_STATE_DISABLED);
 
 	return 0;
 }
@@ -191,6 +205,71 @@ static int dsa_slave_ioctl(struct net_device *dev, struct ifreq *ifr, int cmd)
 		return phy_mii_ioctl(p->phy, ifr, cmd);
 
 	return -EOPNOTSUPP;
+}
+
+/* Return a bitmask of all ports being currently bridged. Note that on
+ * leave, the mask will still return the bitmask of ports currently bridged,
+ * prior to port removal, and this is exactly what we want.
+ */
+static u32 dsa_slave_br_port_mask(struct dsa_switch *ds, struct net_bridge *br)
+{
+	struct dsa_slave_priv *p;
+	unsigned int port;
+	u32 mask = 0;
+
+	for (port = 0; port < DSA_MAX_PORTS; port++) {
+		if (!((1 << port) & ds->phys_port_mask))
+			continue;
+
+		p = netdev_priv(ds->ports[port]);
+
+		if ((ds->ports[port]->priv_flags & IFF_BRIDGE_PORT) &&
+		    (p->bridge_dev == br))
+			mask |= 1 << port;
+	}
+
+	return mask;
+}
+
+static void dsa_slave_br_join(struct net_device *dev, struct net_bridge *br)
+{
+	struct dsa_slave_priv *p = netdev_priv(dev);
+	struct dsa_switch *ds = p->parent;
+
+	p->bridge_dev = br;
+
+	if (ds->drv->br_join)
+		ds->drv->br_join(ds, p->port,
+				 dsa_slave_br_port_mask(ds, br));
+}
+
+static void dsa_slave_br_leave(struct net_device *dev, struct net_bridge *br)
+{
+	struct dsa_slave_priv *p = netdev_priv(dev);
+	struct dsa_switch *ds = p->parent;
+
+	if (ds->drv->br_leave)
+		ds->drv->br_leave(ds, p->port,
+				  dsa_slave_br_port_mask(ds, p->bridge_dev));
+
+	p->bridge_dev = NULL;
+
+	/* Port left the bridge, put in BR_STATE_DISABLED by the bridge layer,
+	 * so allow it to be in BR_STATE_FORWARDING to be kept functional
+	 */
+	if (ds->drv->br_set_stp_state)
+		ds->drv->br_set_stp_state(ds, p->port, BR_STATE_FORWARDING);
+}
+
+static void dsa_slave_br_set_stp_state(struct net_device *dev,
+				       struct net_bridge *br,
+				       unsigned int state)
+{
+	struct dsa_slave_priv *p = netdev_priv(dev);
+	struct dsa_switch *ds = p->parent;
+
+	if (ds->drv->br_set_stp_state)
+		ds->drv->br_set_stp_state(ds, p->port, state);
 }
 
 
@@ -383,6 +462,9 @@ static const struct net_device_ops brcm_netdev_ops = {
 	.ndo_set_rx_mode	= dsa_slave_set_rx_mode,
 	.ndo_set_mac_address	= dsa_slave_set_mac_address,
 	.ndo_do_ioctl		= dsa_slave_ioctl,
+	.ndo_br_join		= dsa_slave_br_join,
+	.ndo_br_leave		= dsa_slave_br_leave,
+	.ndo_br_set_stp_state	= dsa_slave_br_set_stp_state,
 };
 #endif
 #ifdef CONFIG_NET_DSA_TAG_DSA
@@ -395,6 +477,9 @@ static const struct net_device_ops dsa_netdev_ops = {
 	.ndo_set_rx_mode	= dsa_slave_set_rx_mode,
 	.ndo_set_mac_address	= dsa_slave_set_mac_address,
 	.ndo_do_ioctl		= dsa_slave_ioctl,
+	.ndo_br_join		= dsa_slave_br_join,
+	.ndo_br_leave		= dsa_slave_br_leave,
+	.ndo_br_set_stp_state	= dsa_slave_br_set_stp_state,
 };
 #endif
 #ifdef CONFIG_NET_DSA_TAG_EDSA
@@ -407,6 +492,9 @@ static const struct net_device_ops edsa_netdev_ops = {
 	.ndo_set_rx_mode	= dsa_slave_set_rx_mode,
 	.ndo_set_mac_address	= dsa_slave_set_mac_address,
 	.ndo_do_ioctl		= dsa_slave_ioctl,
+	.ndo_br_join		= dsa_slave_br_join,
+	.ndo_br_leave		= dsa_slave_br_leave,
+	.ndo_br_set_stp_state	= dsa_slave_br_set_stp_state,
 };
 #endif
 #ifdef CONFIG_NET_DSA_TAG_TRAILER
@@ -419,6 +507,9 @@ static const struct net_device_ops trailer_netdev_ops = {
 	.ndo_set_rx_mode	= dsa_slave_set_rx_mode,
 	.ndo_set_mac_address	= dsa_slave_set_mac_address,
 	.ndo_do_ioctl		= dsa_slave_ioctl,
+	.ndo_br_join		= dsa_slave_br_join,
+	.ndo_br_leave		= dsa_slave_br_leave,
+	.ndo_br_set_stp_state	= dsa_slave_br_set_stp_state,
 };
 #endif
 
@@ -441,6 +532,9 @@ static const struct net_device_ops dummy_netdev_ops = {
 	.ndo_set_rx_mode	= dsa_slave_set_rx_mode,
 	.ndo_set_mac_address	= dsa_slave_set_mac_address,
 	.ndo_do_ioctl		= dsa_slave_ioctl,
+	.ndo_br_join		= dsa_slave_br_join,
+	.ndo_br_leave		= dsa_slave_br_leave,
+	.ndo_br_set_stp_state	= dsa_slave_br_set_stp_state,
 };
 
 static void dsa_slave_adjust_link(struct net_device *dev)
@@ -489,16 +583,32 @@ static void dsa_slave_phy_setup(struct dsa_slave_priv *p,
 {
 	struct dsa_switch *ds = p->parent;
 	struct dsa_chip_data *cd = ds->pd;
-	struct device_node *phy_dn;
+	struct device_node *phy_dn, *port_dn;
+	bool phy_is_fixed = false;
 	u32 phy_flags = 0;
 	u32 phy_addr;
+	int ret;
 
-	p->phy_interface = of_get_phy_mode(cd->port_dn[p->port]);
+	port_dn = cd->port_dn[p->port];
+	p->phy_interface = of_get_phy_mode(port_dn);
+
+	phy_dn = of_parse_phandle(port_dn, "phy-handle", 0);
+	if (of_phy_is_fixed_link(port_dn)) {
+		/* In the case of a fixed PHY, the DT node associated
+		 * to the fixed PHY is the Port DT node
+		 */
+		ret = of_phy_register_fixed_link(port_dn);
+		if (ret) {
+			pr_err("failed to register fixed PHY\n");
+			return;
+		}
+		phy_dn = port_dn;
+		phy_is_fixed = true;
+	}
 
 	if (ds->drv->get_phy_flags)
 		phy_flags = ds->drv->get_phy_flags(ds, p->port);
 
-	phy_dn = of_parse_phandle(cd->port_dn[p->port], "phy-handle", 0);
 	if (phy_dn) {
 		/* Allow the switch driver to intercept PHY registers accesses
 		 * to address 0 and 0x1e to workaround the lack of MDIO bus
@@ -506,8 +616,9 @@ static void dsa_slave_phy_setup(struct dsa_slave_priv *p,
 		 * a problem with Broadcom switches that have a hard-coded
 		 * pseudo-PHY address 30d.
 		 */
-		if (of_device_is_compatible(phy_dn, "brcm,bcm53101") ||
-			of_device_is_compatible(phy_dn, "brcm,bcm53125")) {
+		if ((of_device_is_compatible(phy_dn, "brcm,bcm53101") ||
+			of_device_is_compatible(phy_dn, "brcm,bcm53125")) &&
+			of_machine_is_compatible("brcm,bcm7445d0")) {
 
 			if (of_property_read_u32(phy_dn, "reg", &phy_addr))
 				phy_addr = 0;
@@ -525,14 +636,10 @@ static void dsa_slave_phy_setup(struct dsa_slave_priv *p,
 			p->phy = of_phy_connect(slave_dev, phy_dn,
 					dsa_slave_adjust_link, phy_flags,
 					p->phy_interface);
-	} else {
-		p->phy = of_phy_connect_fixed_link(slave_dev,
-				dsa_slave_adjust_link,
-				p->phy_interface);
-		if (p->phy)
-			fixed_phy_set_link_update(p->phy,
-					dsa_slave_fixed_link_update);
 	}
+
+	if (p->phy && phy_is_fixed)
+		fixed_phy_set_link_update(p->phy, dsa_slave_fixed_link_update);
 
 	/* We could not connect to a designated PHY, so use the switch internal
 	 * MDIO bus instead

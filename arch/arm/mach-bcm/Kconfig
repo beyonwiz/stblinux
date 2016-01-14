@@ -47,6 +47,9 @@ config ARCH_BRCMSTB
 	select ARM_ERRATA_798181 if SMP
 	select ARCH_DMA_ADDR_T_64BIT if ARM_LPAE
 	select GENERIC_IRQ_CHIP
+	select BRCMSTB_GISB_ARB
+	select SOC_BRCMSTB
+	select ARCH_WANT_OPTIONAL_GPIOLIB
 	help
 	  Say Y if you intend to run the kernel on a Broadcom ARM-based STB
 	  chipset.
@@ -73,15 +76,14 @@ config BCM3390A0
 	select BRCM_HAS_MOCA_20_GEN23
 	select BRCM_MSPI_64B_WORDS
 
-config BCM7145A0
-	bool "7145 Ax"
+config BCM3390B0
+	bool "3390 Bx"
 	select BCM7145
 	select BRCM_HAS_NAND_MAJOR_7
-	select BRCM_HAS_NAND_MINOR_0
+	select BRCM_HAS_NAND_MINOR_1
 	select BRCM_HAS_BSPI_V4
 	select BRCM_HAS_MOCA_20_GEN23
 	select BRCM_MSPI_64B_WORDS
-	select BRCMSTB_USE_MEGA_BARRIER
 
 config BCM7145B0
 	bool "7145 Bx"
@@ -112,17 +114,6 @@ config BCM7364A0
 	select BRCM_MSPI_64B_WORDS
 	select BRCMSTB_XPT_HASH if PM
 
-config BCM7366B0
-	bool "7366 Bx"
-	select BCM7366
-	select BRCM_GENET_V4
-	select BRCM_HAS_NAND_MAJOR_7
-	select BRCM_HAS_NAND_MINOR_1
-	select BRCM_HAS_BSPI_V4
-	select BRCM_HAS_MOCA_20_GEN23
-	select BRCM_MSPI_64B_WORDS
-	select BRCMSTB_XPT_HASH if PM
-
 config BCM7366C0
 	bool "7366 Cx"
 	select BCM7366
@@ -143,17 +134,6 @@ config BCM74371A0
 	select BRCM_HAS_BSPI_V4
 	select BRCM_HAS_MOCA_20_GEN23
 	select BRCM_MSPI_64B_WORDS
-
-config BCM7439A0
-	bool "7439 Ax"
-	select BCM7439
-	select BRCM_GENET_V4
-	select BRCM_HAS_NAND_MAJOR_7
-	select BRCM_HAS_NAND_MINOR_0
-	select BRCM_HAS_BSPI_V4
-	select BRCM_HAS_MOCA_20_GEN23
-	select BRCM_MSPI_64B_WORDS
-	select BRCMSTB_USE_MEGA_BARRIER
 
 config BCM7439B0
 	bool "7439 Bx"
@@ -403,16 +383,6 @@ config BRCM_MSPI_LEGACY
 
 # MSPI can transfer either 64b or 8b per slot
 config BRCM_MSPI_64B_WORDS
-	bool
-
-# Apply the mega-barrier prior to DMA operations to workaround
-# issue noted in HW7445-1301 and derivatives.
-config BRCMSTB_USE_MEGA_BARRIER
-	bool
-	select CMA
-
-# Perform memory hashing before entering S3, using XPT DMA
-config BRCMSTB_XPT_HASH
 	bool
 
 config BRCM_USB_OHCI
